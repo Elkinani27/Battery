@@ -1,0 +1,12 @@
+.venv
+__pycache__
+*.pyc
+*.db
+.git
+*.md
+.env.production
+uvicorn_*.log
+txns*.json
+txns*.txt
+output.json
+differing_txns.json
