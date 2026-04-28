@@ -49,6 +49,9 @@ def create_log(
     db: Session = Depends(get_db),
     current_user: Worker = Depends(get_current_user),
 ):
+    if data.log_type not in EquipmentLogType._value2member_map_:
+        valid = ", ".join(t.value for t in EquipmentLogType)
+        raise HTTPException(status_code=400, detail=f"نوع السجل غير صالح. القيم المسموحة: {valid}")
     log = EquipmentLog(
         equipment_name=data.equipment_name,
         log_type=data.log_type,

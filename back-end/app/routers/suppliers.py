@@ -164,7 +164,7 @@ def pay_supplier(
         raise HTTPException(status_code=400, detail="المبلغ يجب أن يكون أكبر من صفر")
 
     current_balance = get_supplier_balance(db, supplier_id)
-    if amount > current_balance and current_balance > 0:
+    if amount > current_balance:
         raise HTTPException(
             status_code=400,
             detail=f"المبلغ ({amount}) أكبر من رصيد المديونية ({current_balance})"

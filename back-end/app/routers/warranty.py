@@ -87,6 +87,9 @@ def update_claim(
     if not claim:
         raise HTTPException(404, "Claim not found")
     if data.status:
+        if data.status not in WarrantyStatus._value2member_map_:
+            valid = ", ".join(s.value for s in WarrantyStatus)
+            raise HTTPException(status_code=400, detail=f"حالة غير صالحة. القيم المسموحة: {valid}")
         claim.status = data.status
         if data.status == "resolved":
             claim.resolved_at = datetime.utcnow()

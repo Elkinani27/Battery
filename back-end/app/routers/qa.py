@@ -10,7 +10,9 @@ from app.core.database import get_db
 from app.core.security import get_current_user
 from app.models.users import Worker
 from app.models.quality import CellTestBatch, PackTestResult, ScrapLog
+from app.models.operations import InventoryTxnType
 from app.utils.activity import log_activity
+from app.utils.inventory_utils import fifo_consume_material
 
 router = APIRouter()
 
@@ -145,15 +147,41 @@ def list_scrap(db: Session = Depends(get_db), current_user: Worker = Depends(get
 
 @router.post("/scrap", status_code=201)
 def create_scrap(data: ScrapCreate, db: Session = Depends(get_db), current_user: Worker = Depends(get_current_user)):
+    if data.cell_model_id is not None and data.material_id is None:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "إسقاط الخلايا يتم عبر material_id (تم توحيد الخلايا ضمن جدول الخامات)."
+            ),
+        )
     log = ScrapLog(
-        cell_model_id=data.cell_model_id, material_id=data.material_id,
-        batch_id=data.batch_id, logged_by=current_user.id,
-        quantity=data.quantity, reason=data.reason,
-        loss_value=data.loss_value, notes=data.notes,
+        cell_model_id=data.cell_model_id,
+        material_id=data.material_id,
+        batch_id=data.batch_id,
+        logged_by=current_user.id,
+        quantity=data.quantity,
+        reason=data.reason,
+        loss_value=data.loss_value,
+        notes=data.notes,
         created_at=datetime.utcnow(),
     )
     db.add(log)
     db.flush()
+
+    # Drain stock via FIFO so warehouse counter stays consistent.
+    if data.material_id is not None and data.quantity and data.quantity > 0:
+        from decimal import Decimal as _D
+        fifo_consume_material(
+            db=db,
+            material_id=data.material_id,
+            quantity=_D(str(data.quantity)),
+            txn_type=InventoryTxnType.stock_out,
+            recorded_by=current_user.id,
+            ref_type="scrap",
+            ref_id=log.id,
+            notes=f"Scrap: {data.reason}",
+        )
+
     log_activity(db=db, worker_id=current_user.id, action="scrap", entity_type="qa", entity_id=log.id, new_value={"quantity": data.quantity, "reason": data.reason})
     db.commit()
     return {"id": log.id, "status": "created"}

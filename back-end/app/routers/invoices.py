@@ -11,32 +11,62 @@ from app.schemas.invoices import SaleInvoiceCreate, SaleInvoiceResponse, Invoice
 from app.core.security import get_current_user, require_role
 from app.models.users import Worker, WorkerRole
 from app.utils.activity import log_activity
+from app.utils.financial_utils import get_or_create_current_period
+from sqlalchemy import text as sa_text
 
 router = APIRouter()
 
 def generate_invoice_number(db: Session) -> str:
+    """Generate next invoice serial atomically.
+
+    Uses a Postgres advisory lock keyed by year+month so concurrent calls
+    on the same month cannot produce duplicate ``INV-YYYYMM-NNN`` values.
+    The lock is released automatically at transaction end.
+    """
     today = date.today()
     prefix = f"INV-{today.year}{today.month:02d}"
-    count = db.query(SaleInvoice).filter(SaleInvoice.invoice_number.like(f"{prefix}%")).count()
-    return f"{prefix}-{count+1:03d}"
+    lock_key = today.year * 100 + today.month
+    try:
+        db.execute(sa_text("SELECT pg_advisory_xact_lock(:k)").bindparams(k=lock_key))
+    except Exception:
+        # Non-Postgres dialects: skip lock; rely on unique index instead.
+        pass
+    last = (
+        db.query(SaleInvoice)
+        .filter(SaleInvoice.invoice_number.like(f"{prefix}%"))
+        .order_by(SaleInvoice.id.desc())
+        .first()
+    )
+    next_num = 1
+    if last and last.invoice_number:
+        try:
+            next_num = int(last.invoice_number.split("-")[-1]) + 1
+        except (ValueError, IndexError):
+            next_num = (
+                db.query(SaleInvoice)
+                .filter(SaleInvoice.invoice_number.like(f"{prefix}%"))
+                .count()
+                + 1
+            )
+    return f"{prefix}-{next_num:03d}"
 
 @router.post("/", response_model=SaleInvoiceResponse, status_code=status.HTTP_201_CREATED)
 def create_sale_invoice(invoice_in: SaleInvoiceCreate, db: Session = Depends(get_db), current_user = require_role(WorkerRole.admin, WorkerRole.sales)):
     """Create a new sales invoice. If there's an initial payment, create the payment immediately."""
-    
+
     amount_remaining = invoice_in.total_amount - invoice_in.amount_paid_initially
     if amount_remaining < 0:
         raise HTTPException(status_code=400, detail="Initial payment exceeds total amount")
-        
+
     status_val = SaleInvoiceStatus.unpaid
     if invoice_in.amount_paid_initially > 0:
         if amount_remaining == 0:
             status_val = SaleInvoiceStatus.paid
         else:
             status_val = SaleInvoiceStatus.partial
-            
+
     invoice_number = generate_invoice_number(db)
-            
+
     new_inv = SaleInvoice(
         order_id=invoice_in.order_id,
         customer_id=invoice_in.customer_id,
@@ -53,13 +83,13 @@ def create_sale_invoice(invoice_in: SaleInvoiceCreate, db: Session = Depends(get
         created_at=datetime.utcnow()
     )
     db.add(new_inv)
-    db.commit()
-    db.refresh(new_inv)
-    
+    db.flush()
+
     # If initial payment > 0, record the payment
     if invoice_in.amount_paid_initially > 0:
-        # Create cash transaction
+        period = get_or_create_current_period(db)
         txn = CashTransaction(
+            period_id=period.id,
             direction="in",
             category="sale",
             amount=invoice_in.amount_paid_initially,
@@ -68,13 +98,12 @@ def create_sale_invoice(invoice_in: SaleInvoiceCreate, db: Session = Depends(get
             ref_id=new_inv.id,
             description=f"Initial payment for invoice {new_inv.invoice_number}",
             txn_date=invoice_in.invoice_date,
-            recorded_by=current_user.id
+            recorded_by=current_user.id,
+            created_at=datetime.utcnow(),
         )
         db.add(txn)
-        db.commit()
-        db.refresh(txn)
-        
-        # Create invoice payment record
+        db.flush()
+
         inv_payment = InvoicePayment(
             invoice_id=new_inv.id,
             cash_txn_id=txn.id,
@@ -88,6 +117,7 @@ def create_sale_invoice(invoice_in: SaleInvoiceCreate, db: Session = Depends(get
 
     log_activity(db=db, worker_id=current_user.id, action="create", entity_type="invoice", entity_id=new_inv.id, new_value={"invoice_number": new_inv.invoice_number, "total_amount": float(new_inv.total_amount)})
     db.commit()
+    db.refresh(new_inv)
     return new_inv
 
 @router.get("/", response_model=List[SaleInvoiceResponse])
@@ -119,8 +149,11 @@ def add_invoice_payment(invoice_id: int, payment_in: InvoicePaymentCreate, db: S
     if payment_in.amount > inv.amount_remaining:
         raise HTTPException(status_code=400, detail="Payment exceeds remaining amount")
 
+    period = get_or_create_current_period(db)
+
     # Record Cash Transaction
     txn = CashTransaction(
+        period_id=period.id,
         direction="in",
         category="invoice_payment",
         amount=payment_in.amount,
@@ -129,11 +162,11 @@ def add_invoice_payment(invoice_id: int, payment_in: InvoicePaymentCreate, db: S
         ref_id=inv.id,
         description=f"Payment for invoice {inv.invoice_number}",
         txn_date=payment_in.payment_date,
-        recorded_by=current_user.id
+        recorded_by=current_user.id,
+        created_at=datetime.utcnow(),
     )
     db.add(txn)
-    db.commit()
-    db.refresh(txn)
+    db.flush()
 
     # Record Invoice Payment
     inv_payment = InvoicePayment(
@@ -146,11 +179,11 @@ def add_invoice_payment(invoice_id: int, payment_in: InvoicePaymentCreate, db: S
         recorded_by=current_user.id
     )
     db.add(inv_payment)
-    
+
     # Update Invoice Balance
     inv.amount_paid += payment_in.amount
     inv.amount_remaining -= payment_in.amount
-    
+
     if inv.amount_remaining == 0:
         inv.status = SaleInvoiceStatus.paid
     else:

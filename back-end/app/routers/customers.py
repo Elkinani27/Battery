@@ -8,7 +8,7 @@ from decimal import Decimal
 
 from app.core.database import get_db
 from app.models.customers import Customer
-from app.models.orders import WorkshopOrder
+from app.models.orders import WorkshopOrder, OrderStatus
 from app.models.warranty import CustomerContactLog, CustomerFeedback
 from app.schemas.customers import (
     CustomerCreate, CustomerUpdate, CustomerResponse, CustomerDetailResponse,
@@ -55,11 +55,13 @@ def get_customer(customer_id: int, db: Session = Depends(get_db), current_user: 
         raise HTTPException(status_code=404, detail="العميل غير موجود")
 
     total_orders = db.query(func.count(WorkshopOrder.id)).filter(
-        WorkshopOrder.customer_id == customer_id
+        WorkshopOrder.customer_id == customer_id,
+        WorkshopOrder.status != OrderStatus.cancelled,
     ).scalar() or 0
 
     total_spent = db.query(func.sum(WorkshopOrder.selling_price)).filter(
-        WorkshopOrder.customer_id == customer_id
+        WorkshopOrder.customer_id == customer_id,
+        WorkshopOrder.status != OrderStatus.cancelled,
     ).scalar() or Decimal(0)
 
     return CustomerDetailResponse(

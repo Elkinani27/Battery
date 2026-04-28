@@ -15,7 +15,7 @@ from app.models.customers import Customer
 # Material is the unified inventory item table (cells are now Materials with category=Cell).
 # CellModel/OrderCellUsage are read-only legacy tables retained for historical BOM display.
 from app.models.core_inventory import CellModel, Material  # noqa: F401  (CellModel used via OrderCellUsage relationship for legacy reads)
-from app.models.operations import InventoryTransaction, InventoryTxnType
+from app.models.operations import InventoryTxnType
 from app.schemas.orders import (
     OrderCreate, OrderUpdate, OrderResponse, OrderListResponse,
     OrderPaymentCreate, OrderPaymentResponse,
@@ -23,13 +23,24 @@ from app.schemas.orders import (
 )
 from app.utils.financial_utils import record_cash_in
 from app.utils.activity import log_activity
+from app.utils.inventory_utils import fifo_consume_material
+from sqlalchemy import text as sa_text
 
 router = APIRouter()
 
 
 def _generate_serial(db: Session) -> str:
-    """Generate next serial number like BW-2025-0048."""
+    """Generate next serial number like ``BW-2025-0048`` atomically.
+
+    Uses a Postgres advisory lock keyed on the year so concurrent
+    ``POST /orders`` calls cannot mint duplicate serials.
+    """
     year = datetime.utcnow().year
+    try:
+        db.execute(sa_text("SELECT pg_advisory_xact_lock(:k)").bindparams(k=year))
+    except Exception:
+        # Non-Postgres dialects: fall back to simple read; rely on unique index.
+        pass
     last_order = (
         db.query(WorkshopOrder)
         .filter(WorkshopOrder.serial_number.like(f"BW-{year}-%"))
@@ -263,13 +274,17 @@ def record_order_payment(
     db.add(payment)
     db.flush()
 
-    # Update order payment_status
-    total_paid = sum(
-        p.amount for p in db.query(Payment).filter(
+    # Update order payment_status — aggregate at the DB to avoid loading all rows.
+    from sqlalchemy import func as _func
+    total_paid = (
+        db.query(_func.coalesce(_func.sum(Payment.amount), 0))
+        .filter(
             Payment.order_id == order_id,
             Payment.type != PaymentType.refund,
-        ).all()
-    )
+        )
+        .scalar()
+    ) or Decimal("0")
+    total_paid = Decimal(str(total_paid))
     selling = Decimal(str(order.selling_price or 0))
     if total_paid >= selling and selling > 0:
         order.payment_status = PaymentStatus.paid
@@ -328,14 +343,23 @@ def consume_materials_for_order(
 
     total_material_cost = Decimal("0.0")
     consumed_items = []
+    audit_old = []
+
+    # Idempotency guard: reject if the same (material, qty) has already been
+    # consumed for this order. Prevents double-click duplicates without
+    # blocking legitimate "needed extra" follow-ups (different qty allowed).
+    existing = (
+        db.query(OrderMaterialUsage.material_id, OrderMaterialUsage.quantity)
+        .filter(OrderMaterialUsage.order_id == order_id)
+        .all()
+    )
+    existing_pairs = {(m, Decimal(str(q))) for m, q in existing}
 
     for item in data.items:
         qty = Decimal(str(item.quantity))
 
         # ── Unified: all items (including cells) live in Material table ──
         # cell_model_id is no longer accepted — frontend must send material_id.
-        # Sending cell_model_id silently mapped to a different ID space, so we
-        # explicitly reject it with a clear error rather than risking a wrong deduction.
         if not item.material_id:
             if item.cell_model_id is not None:
                 raise HTTPException(
@@ -347,54 +371,56 @@ def consume_materials_for_order(
                 )
             raise HTTPException(status_code=400, detail="يجب تحديد المادة لكل عنصر")
 
+        if (item.material_id, qty) in existing_pairs:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"تم خصم هذه المادة بنفس الكمية مسبقاً لهذا الطلب "
+                    f"(material_id={item.material_id}, qty={qty}). "
+                    "غيّر الكمية أو احذف الإدخال السابق إذا كان عن طريق الخطأ."
+                ),
+            )
+
         inv_item = db.query(Material).filter(Material.id == item.material_id).first()
         if not inv_item:
             raise HTTPException(status_code=404, detail=f"الصنف غير موجود (ID: {item.material_id})")
 
-        unit_cost = Decimal(str(inv_item.unit_cost or 0))
+        # Capture pre-state for audit.
+        audit_old.append({
+            "material_id": inv_item.id,
+            "name": inv_item.name,
+            "stock_before": int(inv_item.stock_qty or 0),
+            "unit_cost_before": float(inv_item.unit_cost or 0),
+        })
 
-        if inv_item.stock_qty < int(qty):
-            raise HTTPException(
-                status_code=400,
-                detail=f"الكمية المطلوبة ({int(qty)}) من {inv_item.name} أكبر من المتاح ({inv_item.stock_qty})"
-            )
-
-        # Deduct from stock
-        inv_item.stock_qty -= int(qty)
-        item_total = qty * unit_cost
-        total_material_cost += item_total
-
-        # Create inventory transaction (consume)
-        inv_txn = InventoryTransaction(
+        # FIFO consume: drains oldest batch first, computes COGS, decrements stock.
+        inv_txn, line_cogs = fifo_consume_material(
+            db=db,
             material_id=inv_item.id,
-            recorded_by=current_user.id,
-            txn_type=InventoryTxnType.consume,
             quantity=qty,
-            unit_cost=unit_cost,
-            total_cost=item_total,
+            txn_type=InventoryTxnType.consume,
+            recorded_by=current_user.id,
             ref_type="order",
             ref_id=order_id,
             notes=f"استهلاك في طلب {order.serial_number}",
-            created_at=datetime.utcnow(),
         )
-        db.add(inv_txn)
-        db.flush()
+        unit_cost = (line_cogs / qty) if qty > 0 else Decimal(0)
+        total_material_cost += line_cogs
 
-        # Create usage record (always OrderMaterialUsage now)
         usage = OrderMaterialUsage(
             order_id=order_id,
             material_id=inv_item.id,
             inv_txn_id=inv_txn.id,
             quantity=qty,
             unit_cost=unit_cost,
-            total_cost=item_total,
+            total_cost=line_cogs,
         )
         db.add(usage)
         consumed_items.append({
             "name": inv_item.name,
             "quantity": int(qty),
             "unit_cost": float(unit_cost),
-            "total": float(item_total),
+            "total": float(line_cogs),
         })
 
     # Update order costs
@@ -408,6 +434,7 @@ def consume_materials_for_order(
         action="consume_materials",
         entity_type="order",
         entity_id=order.id,
+        old_value={"items": audit_old},
         new_value={"items": consumed_items, "cost": float(total_material_cost)}
     )
     db.commit()

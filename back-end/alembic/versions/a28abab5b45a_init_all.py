@@ -233,6 +233,7 @@ def upgrade() -> None:
     op.create_table('daily_cash_balance',
     sa.Column('id', sa.Integer(), nullable=False),
     sa.Column('balance_date', sa.Date(), nullable=False),
+    sa.Column('method', sa.Enum('cash', 'vodafone_cash', 'instapay', 'bank_transfer', name='txnmethod'), server_default=sa.text("'cash'::txnmethod"), nullable=False),
     sa.Column('opening_balance', sa.Numeric(precision=14, scale=2), nullable=False),
     sa.Column('total_in', sa.Numeric(precision=14, scale=2), nullable=True),
     sa.Column('total_out', sa.Numeric(precision=14, scale=2), nullable=True),
@@ -243,7 +244,7 @@ def upgrade() -> None:
     sa.Column('notes', sa.Text(), nullable=True),
     sa.ForeignKeyConstraint(['counted_by'], ['worker.id'], ),
     sa.PrimaryKeyConstraint('id'),
-    sa.UniqueConstraint('balance_date')
+    sa.UniqueConstraint('balance_date', 'method', name='uq_daily_balance_date_method')
     )
     op.create_table('equipment_log',
     sa.Column('id', sa.Integer(), nullable=False),
@@ -423,6 +424,9 @@ def upgrade() -> None:
     sa.Column('order_type', sa.Enum('assembly', 'repair', 'custom', name='ordertype'), nullable=False),
     sa.Column('chemistry_used', sa.String(length=20), nullable=True),
     sa.Column('pack_config', sa.String(length=50), nullable=True),
+    sa.Column('series_count', sa.Integer(), nullable=True),
+    sa.Column('parallel_count', sa.Integer(), nullable=True),
+    sa.Column('total_cells', sa.Integer(), nullable=True),
     sa.Column('status', sa.Enum('pending_deposit', 'in_progress', 'testing', 'completed', 'delivered', 'warranty', 'returned', 'cancelled', name='orderstatus'), nullable=False),
     sa.Column('priority', sa.Enum('urgent', 'normal', 'low', name='orderpriority'), nullable=False),
     sa.Column('due_date', sa.Date(), nullable=True),
