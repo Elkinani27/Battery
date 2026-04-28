@@ -30,33 +30,12 @@ from app.schemas.partners import (
 from app.core.security import get_current_user, require_role
 from app.models.users import WorkerRole
 from app.utils.activity import log_activity
+from app.utils.financial_utils import get_or_create_current_period as _get_current_period  # consolidated
 
 router = APIRouter()
 
 
 # ── Helpers ────────────────────────────────────────────────
-def _get_current_period(db: Session) -> FinancialPeriod:
-    today = date.today()
-    period = db.query(FinancialPeriod).filter(
-        FinancialPeriod.start_date <= today,
-        FinancialPeriod.end_date >= today,
-    ).first()
-    if not period:
-        first_day = today.replace(day=1)
-        if today.month == 12:
-            last_day = today.replace(year=today.year + 1, month=1, day=1)
-        else:
-            last_day = today.replace(month=today.month + 1, day=1)
-        period = FinancialPeriod(
-            period_label=today.strftime("%Y-%m"),
-            start_date=first_day,
-            end_date=last_day,
-            status=PeriodStatus.open,
-        )
-        db.add(period)
-        db.commit()
-        db.refresh(period)
-    return period
 
 
 def _recalculate_shares(db: Session):
@@ -140,6 +119,9 @@ def deactivate_partner(
 ):
     partner = _get_partner_or_404(partner_id, db)
     partner.is_active = False
+    db.flush()
+    # Rebalance share_pct across the remaining active partners so they sum to 100%.
+    _recalculate_shares(db)
     db.commit()
     return {"message": "Partner deactivated successfully"}
 

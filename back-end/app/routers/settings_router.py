@@ -61,9 +61,22 @@ def update_worker(
     worker = db.query(Worker).filter(Worker.id == worker_id).first()
     if not worker:
         raise HTTPException(status_code=404, detail="المستخدم غير موجود")
-    for k, v in data.model_dump(exclude_unset=True).items():
+
+    payload = data.model_dump(exclude_unset=True)
+    # Block admins from accidentally demoting themselves out of admin.
+    if (
+        worker.id == current_user.id
+        and "role" in payload
+        and payload["role"] != worker.role
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="لا يمكنك تغيير دورك بنفسك — اطلب من مسؤول آخر تنفيذ ذلك",
+        )
+
+    for k, v in payload.items():
         setattr(worker, k, v)
-    log_activity(db=db, worker_id=current_user.id, action="update", entity_type="worker", entity_id=worker.id, new_value=data.model_dump(exclude_unset=True))
+    log_activity(db=db, worker_id=current_user.id, action="update", entity_type="worker", entity_id=worker.id, new_value=payload)
     db.commit()
     db.refresh(worker)
     return worker
@@ -115,7 +128,7 @@ def list_app_settings(db: Session = Depends(get_db), current_user: Worker = Depe
 def update_app_setting(
     key: str, data: AppSettingUpdate,
     db: Session = Depends(get_db),
-    current_user: Worker = Depends(get_current_user),
+    current_user: Worker = require_role(WorkerRole.admin),
 ):
     setting = db.query(AppSettings).filter(AppSettings.key == key).first()
     if not setting:

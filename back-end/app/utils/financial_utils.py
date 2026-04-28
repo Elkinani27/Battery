@@ -18,6 +18,11 @@ from app.models.supply_chain import SupplierLedger, LedgerDirection
 # ══════════════════════════════════════════════════════════
 #  Period Management
 # ══════════════════════════════════════════════════════════
+def get_or_create_current_period(db: Session) -> FinancialPeriod:
+    """Alias for ``get_current_period`` — the canonical name."""
+    return get_current_period(db)
+
+
 def get_current_period(db: Session) -> FinancialPeriod:
     """Get or auto-create the current month's financial period."""
     today = date.today()

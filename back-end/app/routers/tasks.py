@@ -56,10 +56,13 @@ def update_task(task_id: int, data: TaskUpdate, db: Session = Depends(get_db), c
 
     update_data = data.model_dump(exclude_unset=True)
 
-    # If move to done, set completed_at
-    if update_data.get("status") == "done" and not task.completed_at:
+    # Stamp completed_at when transitioning into done; only clear it when
+    # going back to active states (todo / in_progress). Cancelled tasks
+    # keep their previous timestamp for audit purposes.
+    new_status = update_data.get("status")
+    if new_status == "done" and not task.completed_at:
         update_data["completed_at"] = datetime.utcnow()
-    elif update_data.get("status") and update_data["status"] != "done":
+    elif new_status in ("todo", "in_progress"):
         update_data["completed_at"] = None
 
     for k, v in update_data.items():

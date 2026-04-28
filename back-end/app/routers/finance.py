@@ -14,6 +14,7 @@ from app.models.finance import (
     CashTransaction, Expense, DailyCashBalance, FinancialPeriod,
     PeriodStatus, TxnDirection, TxnMethod,
 )
+from app.models.core_inventory import Material
 from app.models.supply_chain import SupplierLedger
 from app.schemas.finance import (
     CashTxnCreate, CashTxnResponse,
@@ -22,33 +23,9 @@ from app.schemas.finance import (
     TransferCreate,
 )
 from app.utils.activity import log_activity
+from app.utils.financial_utils import get_or_create_current_period as _get_current_period  # legacy alias
 
 router = APIRouter()
-
-
-def _get_current_period(db: Session) -> FinancialPeriod:
-    """Get or create the current month's financial period."""
-    today = date.today()
-    period = db.query(FinancialPeriod).filter(
-        FinancialPeriod.start_date <= today,
-        FinancialPeriod.end_date >= today,
-    ).first()
-    if not period:
-        first_day = today.replace(day=1)
-        if today.month == 12:
-            last_day = today.replace(year=today.year + 1, month=1, day=1)
-        else:
-            last_day = today.replace(month=today.month + 1, day=1)
-        period = FinancialPeriod(
-            period_label=today.strftime("%Y-%m"),
-            start_date=first_day,
-            end_date=last_day,
-            status=PeriodStatus.open,
-        )
-        db.add(period)
-        db.commit()
-        db.refresh(period)
-    return period
 
 
 # ══════════════════════════════════════════════════════════
@@ -158,20 +135,27 @@ def transfer_funds(
 # ══════════════════════════════════════════════════════════
 #  Salaries — صرف الرواتب لجميع الموظفين (شركاء أو غير شركاء)
 # ══════════════════════════════════════════════════════════
+from pydantic import BaseModel, Field
+
+
+class _PaySalaryRequest(BaseModel):
+    worker_id: int = Field(..., gt=0)
+    amount: Decimal = Field(..., gt=0)
+    method: str = "كاش"
+    notes: str | None = None
+
+
 @router.post("/salary", status_code=201)
 def pay_salary(
-    data: dict,
+    data: _PaySalaryRequest,
     db: Session = Depends(get_db),
     current_user: Worker = require_role(WorkerRole.admin),
 ):
     """صرف راتب لأي موظف — يُنشئ CashTransaction مباشرة."""
-    worker_id = data.get("worker_id")
-    amount = Decimal(str(data.get("amount", 0)))
-    method = data.get("method", "كاش")
-    notes = data.get("notes", "")
-
-    if amount <= 0:
-        raise HTTPException(status_code=400, detail="المبلغ يجب أن يكون أكبر من صفر")
+    worker_id = data.worker_id
+    amount = Decimal(str(data.amount))
+    method = data.method or "كاش"
+    notes = data.notes or ""
 
     worker = db.query(Worker).filter(Worker.id == worker_id).first()
     if not worker:
@@ -329,33 +313,35 @@ def list_daily_cash(
 
 
 def _compute_method_opening_balance(db: Session, target_date: date, method: str) -> Decimal:
-    """
-    Computes the accurate opening balance for a given method on a target_date.
-    It takes the last formally closed balance, and adds the net of all transactions
-    that occurred between that close date and the target_date.
-    If no closed balance exists, it sums up all transactions prior to the target_date.
+    """Compute the opening balance for a method on ``target_date``.
+
+    Uses the most recent formally closed balance (if any) and aggregates the
+    net cash movement that happened *after* that close up to ``target_date``.
+    Aggregation is done at the database level with ``SUM(...)`` so the cost
+    is independent of how many cash transactions exist.
     """
     last_close = db.query(DailyCashBalance).filter(
         DailyCashBalance.balance_date < target_date,
         DailyCashBalance.method == method
     ).order_by(DailyCashBalance.balance_date.desc()).first()
-    
+
     if last_close:
         base = last_close.actual_closing if last_close.actual_closing is not None else last_close.expected_closing
-        unclosed = db.query(CashTransaction).filter(
-            func.date(CashTransaction.txn_date) > last_close.balance_date,
-            func.date(CashTransaction.txn_date) < target_date,
-            CashTransaction.method == method
-        ).all()
+        date_lower_filter = func.date(CashTransaction.txn_date) > last_close.balance_date
     else:
         base = Decimal("0.0")
-        unclosed = db.query(CashTransaction).filter(
-            func.date(CashTransaction.txn_date) < target_date,
-            CashTransaction.method == method
-        ).all()
-        
-    net_unclosed = sum(t.amount for t in unclosed if t.direction == TxnDirection.in_) - sum(t.amount for t in unclosed if t.direction == TxnDirection.out)
-    return base + net_unclosed
+        date_lower_filter = None  # no lower bound → all txns before target
+
+    base_q = db.query(func.coalesce(func.sum(CashTransaction.amount), 0)).filter(
+        func.date(CashTransaction.txn_date) < target_date,
+        CashTransaction.method == method,
+    )
+    if date_lower_filter is not None:
+        base_q = base_q.filter(date_lower_filter)
+
+    total_in = base_q.filter(CashTransaction.direction == TxnDirection.in_).scalar() or Decimal("0")
+    total_out = base_q.filter(CashTransaction.direction == TxnDirection.out).scalar() or Decimal("0")
+    return Decimal(str(base or 0)) + Decimal(str(total_in)) - Decimal(str(total_out))
 
 
 @router.get("/daily-cash/today")
@@ -470,16 +456,12 @@ def get_dashboard_summary(db: Session = Depends(get_db), current_user = require_
     total_cash = in_cash - out_cash
 
     # 2. Inventory (3 types — raw materials for now, WIP & FG from orders)
-    cells = db.query(CellModel).filter(CellModel.is_active == True).all()
+    # Cells are unified into Material (category=Cell) — single source of truth.
     materials = db.query(Material).filter(Material.is_active == True).all()
 
     raw_materials = Decimal("0.0")
-    for c in cells:
-        qty = Decimal(str(c.stock_qty)) if c.stock_qty > 0 else Decimal("0.0")
-        cost = Decimal(str(c.cost_retail)) if c.cost_retail else Decimal("0.0")
-        raw_materials += (qty * cost)
     for m in materials:
-        qty = Decimal(str(m.stock_qty)) if m.stock_qty > 0 else Decimal("0.0")
+        qty = Decimal(str(m.stock_qty)) if m.stock_qty and m.stock_qty > 0 else Decimal("0.0")
         cost = Decimal(str(m.unit_cost)) if m.unit_cost else Decimal("0.0")
         raw_materials += (qty * cost)
 

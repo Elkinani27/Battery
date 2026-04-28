@@ -52,8 +52,8 @@ def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)):
 
     worker = db.query(Worker).filter(Worker.username == req.username).first()
     if not worker:
-        log_activity(db=db, worker_id=0, action="login_failed", entity_type="auth", new_value={"username": req.username, "reason": "user_not_found"})
-        db.commit()
+        # No worker matches → can't write to ActivityLog (worker_id is FK NOT NULL).
+        # Return 401 directly; rely on the rate-limiter for brute-force protection.
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="اسم المستخدم أو كلمة المرور غير صحيحة",
