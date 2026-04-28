@@ -101,15 +101,17 @@ def create_template(data: TemplateCreate, db: Session = Depends(get_db), current
     db.add(t)
     db.flush()
     for line in data.bom_lines:
+        # Cells are now Materials (category=Cell) — BOM should use
+        # item_type='material' + material_id. We still accept the legacy
+        # item_type='cell' shape for backward compat with old payloads.
         db.add(BomLine(
             template_id=t.id, item_type=line.item_type,
             cell_model_id=line.cell_model_id, material_id=line.material_id,
             quantity=line.quantity, notes=line.notes,
         ))
-    db.commit()
-    db.refresh(t)
     log_activity(db=db, worker_id=current_user.id, action="create", entity_type="template", entity_id=t.id, new_value={"name": data.name})
     db.commit()
+    db.refresh(t)
     return {"id": t.id, "status": "created"}
 
 
@@ -119,7 +121,6 @@ def deactivate_template(template_id: int, db: Session = Depends(get_db), current
     if not t:
         raise HTTPException(404, "Template not found")
     t.is_active = False
-    db.commit()
     log_activity(db=db, worker_id=current_user.id, action="delete", entity_type="template", entity_id=template_id)
     db.commit()
     return {"status": "deactivated"}

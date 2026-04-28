@@ -53,6 +53,14 @@ class ChemistryType(Base):
 
 
 class CellModel(Base):
+    """LEGACY: read-only.
+
+    Cells were merged into the unified :class:`Material` table with
+    ``category.name == "Cell"``. New cells must be created as Materials
+    in that category. This model is retained so existing rows remain
+    queryable for historical FIFO batches and order BOM displays.
+    """
+
     __tablename__ = "cell_model"
 
     id = Column(Integer, primary_key=True)

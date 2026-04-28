@@ -126,6 +126,14 @@ class RepairDetail(Base):
 
 
 class OrderCellUsage(Base):
+    """LEGACY: read-only.
+
+    Cells were merged into the unified ``Material`` table (category=Cell).
+    All new order consumption is recorded in :class:`OrderMaterialUsage`.
+    This model is retained so historical orders' BOM / cost rollups can
+    still be displayed; do NOT create new rows here.
+    """
+
     __tablename__ = "order_cell_usage"
 
     id = Column(Integer, primary_key=True)

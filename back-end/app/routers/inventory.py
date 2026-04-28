@@ -235,14 +235,24 @@ def create_transaction(
     new_cost = Decimal(str(data.unit_cost)) if data.unit_cost is not None else Decimal(0)
     total_new_cost = qty * new_cost
 
-    # ── Resolve the inventory item (unified: all items are Material) ──
-    mat_id = data.material_id or data.cell_model_id  # backward compat
-    if not mat_id:
+    # ── Resolve the inventory item (unified: every item is a Material row) ──
+    # cell_model_id is no longer accepted on writes — cells are Materials with
+    # category=Cell, and material/cell IDs live in different tables. We reject
+    # cell_model_id explicitly to avoid silently posting to a wrong row.
+    if not data.material_id:
+        if data.cell_model_id is not None:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "حركة مخزون: يجب إرسال material_id بدلاً من cell_model_id "
+                    "(الخلايا أصبحت ضمن جدول الخامات الموحد)"
+                ),
+            )
         raise HTTPException(status_code=400, detail="يجب تحديد المادة")
 
-    item = db.query(Material).filter(Material.id == mat_id).first()
+    item = db.query(Material).filter(Material.id == data.material_id).first()
     if not item:
-        raise HTTPException(status_code=404, detail=f"الصنف غير موجود (ID: {mat_id})")
+        raise HTTPException(status_code=404, detail=f"الصنف غير موجود (ID: {data.material_id})")
 
     # ── Create inventory transaction record ────────────
     txn = InventoryTransaction(
@@ -335,11 +345,10 @@ def create_transaction(
 
     elif data.txn_type == "customer_return":
         item.stock_qty += int(qty)
-        # Create batch for returned stock
+        # Create batch for returned stock (unified: material_id only)
         db.flush()
         batch = InventoryBatch(
-            cell_model_id=data.cell_model_id,
-            material_id=data.material_id,
+            material_id=item.id,
             purchase_txn_id=txn.id,
             purchased_qty=qty,
             remaining_qty=qty,
@@ -353,8 +362,7 @@ def create_transaction(
         if qty > 0:
             db.flush()
             batch = InventoryBatch(
-                cell_model_id=data.cell_model_id,
-                material_id=data.material_id,
+                material_id=item.id,
                 purchase_txn_id=txn.id,
                 purchased_qty=qty,
                 remaining_qty=qty,

@@ -31,10 +31,10 @@ def create_fixed_asset(asset_in: FixedAssetCreate, db: Session = Depends(get_db)
         recorded_by=current_user.id
     )
     db.add(new_asset)
-    db.commit()
-    db.refresh(new_asset)
+    db.flush()
     log_activity(db=db, worker_id=current_user.id, action="create", entity_type="fixed_asset", entity_id=new_asset.id, new_value={"name": new_asset.name, "purchase_cost": float(new_asset.purchase_cost)})
     db.commit()
+    db.refresh(new_asset)
     return new_asset
 
 @router.get("/", response_model=List[FixedAssetResponse])
@@ -99,9 +99,8 @@ def calculate_depreciation(asset_id: int, entry_date: date, period_id: int = Non
     
     # Update asset
     asset.current_value = new_book_value
-    
-    db.commit()
-    db.refresh(entry)
+
     log_activity(db=db, worker_id=current_user.id, action="depreciate", entity_type="fixed_asset", entity_id=asset.id, new_value={"amount": float(monthly_amount), "new_book_value": float(new_book_value)})
     db.commit()
+    db.refresh(entry)
     return entry

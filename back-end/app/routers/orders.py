@@ -12,7 +12,9 @@ from app.models.users import Worker
 from app.models.orders import WorkshopOrder, OrderStatus, PaymentStatus, OrderCellUsage, OrderMaterialUsage
 from app.models.payments import Payment, PaymentType
 from app.models.customers import Customer
-from app.models.core_inventory import CellModel, Material  # CellModel kept for legacy OrderCellUsage reads
+# Material is the unified inventory item table (cells are now Materials with category=Cell).
+# CellModel/OrderCellUsage are read-only legacy tables retained for historical BOM display.
+from app.models.core_inventory import CellModel, Material  # noqa: F401  (CellModel used via OrderCellUsage relationship for legacy reads)
 from app.models.operations import InventoryTransaction, InventoryTxnType
 from app.schemas.orders import (
     OrderCreate, OrderUpdate, OrderResponse, OrderListResponse,
@@ -330,14 +332,24 @@ def consume_materials_for_order(
     for item in data.items:
         qty = Decimal(str(item.quantity))
 
-        # ── Unified: all items (including cells) go through Material table ──
-        mat_id = item.material_id or item.cell_model_id  # backward compat
-        if not mat_id:
+        # ── Unified: all items (including cells) live in Material table ──
+        # cell_model_id is no longer accepted — frontend must send material_id.
+        # Sending cell_model_id silently mapped to a different ID space, so we
+        # explicitly reject it with a clear error rather than risking a wrong deduction.
+        if not item.material_id:
+            if item.cell_model_id is not None:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "خصم خامات: يجب إرسال material_id بدلاً من cell_model_id "
+                        "(الخلايا أصبحت ضمن جدول الخامات الموحد)"
+                    ),
+                )
             raise HTTPException(status_code=400, detail="يجب تحديد المادة لكل عنصر")
 
-        inv_item = db.query(Material).filter(Material.id == mat_id).first()
+        inv_item = db.query(Material).filter(Material.id == item.material_id).first()
         if not inv_item:
-            raise HTTPException(status_code=404, detail=f"الصنف غير موجود (ID: {mat_id})")
+            raise HTTPException(status_code=404, detail=f"الصنف غير موجود (ID: {item.material_id})")
 
         unit_cost = Decimal(str(inv_item.unit_cost or 0))
 

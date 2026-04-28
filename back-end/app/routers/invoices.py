@@ -84,7 +84,7 @@ def create_sale_invoice(invoice_in: SaleInvoiceCreate, db: Session = Depends(get
             recorded_by=current_user.id
         )
         db.add(inv_payment)
-        db.commit()
+        db.flush()
 
     log_activity(db=db, worker_id=current_user.id, action="create", entity_type="invoice", entity_id=new_inv.id, new_value={"invoice_number": new_inv.invoice_number, "total_amount": float(new_inv.total_amount)})
     db.commit()
@@ -155,9 +155,8 @@ def add_invoice_payment(invoice_id: int, payment_in: InvoicePaymentCreate, db: S
         inv.status = SaleInvoiceStatus.paid
     else:
         inv.status = SaleInvoiceStatus.partial
-        
-    db.commit()
-    db.refresh(inv_payment)
+
     log_activity(db=db, worker_id=current_user.id, action="payment", entity_type="invoice", entity_id=inv.id, new_value={"amount": float(payment_in.amount), "new_status": inv.status.value})
     db.commit()
+    db.refresh(inv_payment)
     return inv_payment

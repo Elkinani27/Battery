@@ -122,10 +122,10 @@ def create_distribution_config(
         notes=data.notes,
     )
     db.add(config)
-    db.commit()
-    db.refresh(config)
+    db.flush()
     log_activity(db=db, worker_id=current_user.id, action="create", entity_type="distribution_config", entity_id=config.id, new_value={"partner_pool_pct": float(config.partner_pool_pct), "employee_pool_pct": float(config.employee_pool_pct)})
     db.commit()
+    db.refresh(config)
     return config
 
 
@@ -184,10 +184,10 @@ def create_overhead(
         created_at=now,
     )
     db.add(overhead)
-    db.commit()
-    db.refresh(overhead)
+    db.flush()
     log_activity(db=db, worker_id=current_user.id, action="create", entity_type="overhead_expense", entity_id=overhead.id, new_value={"name": data.name, "amount": float(data.amount)})
     db.commit()
+    db.refresh(overhead)
     return overhead
 
 

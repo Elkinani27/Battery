@@ -44,10 +44,10 @@ def create_worker(
         partner_id=data.partner_id,
     )
     db.add(worker)
-    db.commit()
-    db.refresh(worker)
+    db.flush()
     log_activity(db=db, worker_id=current_user.id, action="create", entity_type="worker", entity_id=worker.id, new_value={"name": worker.name, "username": worker.username, "role": data.role.value if hasattr(data.role, 'value') else str(data.role)})
     db.commit()
+    db.refresh(worker)
     return worker
 
 
@@ -63,10 +63,9 @@ def update_worker(
         raise HTTPException(status_code=404, detail="المستخدم غير موجود")
     for k, v in data.model_dump(exclude_unset=True).items():
         setattr(worker, k, v)
-    db.commit()
-    db.refresh(worker)
     log_activity(db=db, worker_id=current_user.id, action="update", entity_type="worker", entity_id=worker.id, new_value=data.model_dump(exclude_unset=True))
     db.commit()
+    db.refresh(worker)
     return worker
 
 
@@ -81,7 +80,6 @@ def reset_worker_password(
     if not worker:
         raise HTTPException(status_code=404, detail="المستخدم غير موجود")
     worker.pin_code = hash_password(data.new_pin_code)
-    db.commit()
     log_activity(db=db, worker_id=current_user.id, action="password_reset", entity_type="worker", entity_id=worker_id, new_value={"target_user": worker.name})
     db.commit()
     return {"message": "تم تغيير كلمة المرور بنجاح"}
@@ -100,7 +98,6 @@ def delete_worker(
     if worker.id == current_user.id:
         raise HTTPException(status_code=400, detail="لا يمكنك حذف حسابك الخاص")
     worker.is_active = False
-    db.commit()
     log_activity(db=db, worker_id=current_user.id, action="delete", entity_type="worker", entity_id=worker_id, old_value={"name": worker.name, "username": worker.username})
     db.commit()
     return {"message": f"تم تعطيل حساب {worker.name} بنجاح"}
@@ -129,7 +126,6 @@ def update_app_setting(
         setting.value = data.value
         setting.updated_by = current_user.id
         setting.updated_at = datetime.utcnow()
-    db.commit()
     log_activity(db=db, worker_id=current_user.id, action="update", entity_type="app_setting", new_value={"key": key, "value": data.value})
     db.commit()
     return {"message": "تم حفظ الإعداد"}

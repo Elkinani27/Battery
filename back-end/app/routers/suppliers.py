@@ -60,10 +60,10 @@ def create_supplier(
 ):
     supplier = Supplier(**data.model_dump())
     db.add(supplier)
-    db.commit()
-    db.refresh(supplier)
+    db.flush()
     log_activity(db=db, worker_id=current_user.id, action="create", entity_type="supplier", entity_id=supplier.id, new_value={"name": supplier.name})
     db.commit()
+    db.refresh(supplier)
     return supplier
 
 
@@ -97,10 +97,9 @@ def update_supplier(
         raise HTTPException(status_code=404, detail="المورد غير موجود")
     for k, v in data.model_dump(exclude_unset=True).items():
         setattr(supplier, k, v)
-    db.commit()
-    db.refresh(supplier)
     log_activity(db=db, worker_id=current_user.id, action="update", entity_type="supplier", entity_id=supplier.id, new_value=data.model_dump(exclude_unset=True))
     db.commit()
+    db.refresh(supplier)
     return supplier
 
 
@@ -194,7 +193,7 @@ def pay_supplier(
         notes=data.notes or f"سداد {amount} ج",
     )
 
-    db.commit()
+    db.flush()
 
     new_balance = get_supplier_balance(db, supplier_id)
     log_activity(db=db, worker_id=current_user.id, action="payment", entity_type="supplier", entity_id=supplier_id, new_value={"amount": float(amount), "previous_balance": float(current_balance), "new_balance": float(new_balance)})

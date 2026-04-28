@@ -14,7 +14,6 @@ from app.models.finance import (
     CashTransaction, Expense, DailyCashBalance, FinancialPeriod,
     PeriodStatus, TxnDirection, TxnMethod,
 )
-from app.models.core_inventory import Material
 from app.models.supply_chain import SupplierLedger
 from app.schemas.finance import (
     CashTxnCreate, CashTxnResponse,
@@ -140,18 +139,16 @@ def transfer_funds(
     )
     db.add(txn_in)
 
-    db.commit()
-
     log_activity(
-        db=db, 
-        worker_id=current_user.id, 
-        action="transfer", 
-        entity_type="cash_transaction", 
+        db=db,
+        worker_id=current_user.id,
+        action="transfer",
+        entity_type="cash_transaction",
         new_value={
-            "amount": float(data.amount), 
-            "from": data.source_method, 
-            "to": data.target_method
-        }
+            "amount": float(data.amount),
+            "from": data.source_method,
+            "to": data.target_method,
+        },
     )
     db.commit()
     
@@ -198,15 +195,14 @@ def pay_salary(
         created_at=now,
     )
     db.add(txn)
-    db.commit()
-    db.refresh(txn)
-
+    db.flush()
     log_activity(
         db=db, worker_id=current_user.id, action="pay_salary",
         entity_type="worker", entity_id=worker_id,
         new_value={"amount": float(amount), "name": worker.name, "method": method}
     )
     db.commit()
+    db.refresh(txn)
 
     return {
         "id": txn.id,
@@ -309,10 +305,10 @@ def create_expense(
         is_recurring=data.is_recurring,
     )
     db.add(expense)
-    db.commit()
-    db.refresh(expense)
+    db.flush()
     log_activity(db=db, worker_id=current_user.id, action="create", entity_type="expense", entity_id=expense.id, new_value={"category": data.category, "amount": float(data.amount)})
     db.commit()
+    db.refresh(expense)
     return expense
 
 
@@ -444,8 +440,7 @@ def close_daily_drawer(
     daily_balance.actual_closing = data.actual_closing
     daily_balance.discrepancy = data.actual_closing - expected
     daily_balance.counted_by = current_user.id
-    
-    db.commit()
+
     log_activity(db=db, worker_id=current_user.id, action="close_drawer", entity_type="daily_cash", new_value={"method": method, "actual_closing": float(data.actual_closing), "discrepancy": float(daily_balance.discrepancy)})
     db.commit()
     return {"status": "success", "discrepancy": daily_balance.discrepancy}

@@ -60,13 +60,17 @@ def _get_current_period(db: Session) -> FinancialPeriod:
 
 
 def _recalculate_shares(db: Session):
-    """إعادة حساب نسبة كل شريك تلقائياً بناءً على total_invested."""
+    """إعادة حساب نسبة كل شريك تلقائياً بناءً على total_invested.
+
+    Stays inside the caller's transaction (uses flush, not commit). The caller
+    is responsible for committing so audit log + share update succeed atomically.
+    """
     partners = db.query(Partner).filter(Partner.is_active == True).all()
     total = sum(p.total_invested for p in partners)
     if total > 0:
         for p in partners:
             p.share_pct = (p.total_invested / total) * 100
-    db.commit()
+    db.flush()
 
 
 def _get_partner_or_404(partner_id: int, db: Session) -> Partner:
@@ -95,13 +99,13 @@ def create_partner(
 ):
     db_partner = Partner(**partner_in.model_dump())
     db.add(db_partner)
-    db.commit()
+    db.flush()
     # Recalculate if they contributed capital
     if db_partner.total_invested > 0:
         _recalculate_shares(db)
-    db.refresh(db_partner)
     log_activity(db=db, worker_id=current_user.id, action="create", entity_type="partner", entity_id=db_partner.id, new_value={"name": db_partner.name})
     db.commit()
+    db.refresh(db_partner)
     return db_partner
 
 
@@ -183,13 +187,12 @@ def inject_capital(
 
     # Update partner
     partner.total_invested += data.amount
-    db.commit()
 
-    # Recalculate shares
+    # Recalculate shares (still in same transaction)
     _recalculate_shares(db)
-    db.refresh(contrib)
     log_activity(db=db, worker_id=current_user.id, action="capital_injection", entity_type="partner", entity_id=partner_id, new_value={"amount": float(data.amount), "name": partner.name})
     db.commit()
+    db.refresh(contrib)
     return contrib
 
 
@@ -238,12 +241,11 @@ def reduce_capital(
     db.add(reduction)
 
     partner.total_invested -= data.amount
-    db.commit()
 
     _recalculate_shares(db)
-    db.refresh(reduction)
     log_activity(db=db, worker_id=current_user.id, action="capital_reduction", entity_type="partner", entity_id=partner_id, new_value={"amount": float(data.amount), "name": partner.name, "reason": data.reason})
     db.commit()
+    db.refresh(reduction)
     return reduction
 
 
@@ -291,10 +293,9 @@ def pay_salary(
     db.add(withdrawal)
 
     partner.total_withdrawn += data.amount
-    db.commit()
-    db.refresh(withdrawal)
     log_activity(db=db, worker_id=current_user.id, action="salary", entity_type="partner", entity_id=partner_id, new_value={"amount": float(data.amount), "name": partner.name})
     db.commit()
+    db.refresh(withdrawal)
     return withdrawal
 
 
@@ -342,10 +343,9 @@ def personal_withdrawal(
     db.add(withdrawal)
 
     partner.total_withdrawn += data.amount
-    db.commit()
-    db.refresh(withdrawal)
     log_activity(db=db, worker_id=current_user.id, action="personal_withdrawal", entity_type="partner", entity_id=partner_id, new_value={"amount": float(data.amount), "name": partner.name})
     db.commit()
+    db.refresh(withdrawal)
     return withdrawal
 
 
@@ -394,10 +394,9 @@ def advance_withdrawal(
     db.add(withdrawal)
 
     partner.total_withdrawn += data.amount
-    db.commit()
-    db.refresh(withdrawal)
     log_activity(db=db, worker_id=current_user.id, action="advance", entity_type="partner", entity_id=partner_id, new_value={"amount": float(data.amount), "name": partner.name})
     db.commit()
+    db.refresh(withdrawal)
     return withdrawal
 
 
