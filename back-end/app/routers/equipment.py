@@ -59,7 +59,12 @@ def create_log(
         next_due=date.fromisoformat(data.next_due) if data.next_due else None,
     )
     db.add(log)
+    db.flush()
+    log_activity(
+        db=db, worker_id=current_user.id, action="create",
+        entity_type="equipment", entity_id=log.id,
+        new_value={"equipment_name": data.equipment_name, "log_type": data.log_type},
+    )
     db.commit()
     db.refresh(log)
-    log_activity(db, current_user.id, "equipment", "create", f"Equipment log: {data.equipment_name}")
     return {"id": log.id, "status": "created"}

@@ -41,10 +41,10 @@ def list_customers(
 def create_customer(data: CustomerCreate, db: Session = Depends(get_db), current_user: Worker = Depends(get_current_user)):
     customer = Customer(**data.model_dump())
     db.add(customer)
-    db.commit()
-    db.refresh(customer)
+    db.flush()
     log_activity(db=db, worker_id=current_user.id, action="create", entity_type="customer", entity_id=customer.id, new_value={"name": customer.name, "phone": customer.phone})
     db.commit()
+    db.refresh(customer)
     return customer
 
 
@@ -85,10 +85,9 @@ def update_customer(customer_id: int, data: CustomerUpdate, db: Session = Depend
         raise HTTPException(status_code=404, detail="العميل غير موجود")
     for k, v in data.model_dump(exclude_unset=True).items():
         setattr(customer, k, v)
-    db.commit()
-    db.refresh(customer)
     log_activity(db=db, worker_id=current_user.id, action="update", entity_type="customer", entity_id=customer.id, new_value=data.model_dump(exclude_unset=True))
     db.commit()
+    db.refresh(customer)
     return customer
 
 

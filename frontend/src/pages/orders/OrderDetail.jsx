@@ -287,10 +287,9 @@ const OrderBOM = ({ orderId, order, canConsume, onConsumed }) => {
     try {
       const payload = {
         items: selectedItems.map(item => ({
-          cell_model_id: item.type === 'cell' ? item.id : null,
-          material_id: item.type === 'material' ? item.id : null,
-          quantity: item.qty
-        }))
+          material_id: item.id,
+          quantity: item.qty,
+        })),
       };
       await ordersApi.consumeMaterials(orderId, payload);
       customAlert('تم خصم المواد بنجاح.');

@@ -66,7 +66,7 @@ export const Inventory = () => {
 
   // ── Unit Conversion Logic (generic) ──
   const getConversionInfo = (item) => {
-    if (!item || item._type === 'cell') return null;
+    if (!item) return null;
     const a = item.attributes_data || {};
     const pu = a.purchase_unit;
     if (!pu) return null;
@@ -199,8 +199,7 @@ export const Inventory = () => {
 
     try {
       await inventoryApi.createTransaction({
-        cell_model_id: selectedReceiveItem._type === 'cell' ? selectedReceiveItem.id : undefined,
-        material_id: selectedReceiveItem._type === 'material' ? selectedReceiveItem.id : undefined,
+        material_id: selectedReceiveItem.id,
         txn_type: fd.get('txn_type'),
         quantity: finalQty,
         unit_cost: parseFloat(fd.get('unit_cost')),
@@ -225,19 +224,11 @@ export const Inventory = () => {
     const fd = new FormData(e.target);
     setSubmitting(true);
     try {
-      if (editingItem.itemType === 'cell') {
-        await inventoryApi.updateCell(editingItem.id, {
-          name: fd.get('name'),
-          min_stock_level: parseInt(fd.get('min_stock')),
-          cost_retail: parseFloat(fd.get('cost')),
-        });
-      } else {
-        await inventoryApi.updateMaterial(editingItem.id, {
-          name: fd.get('name'),
-          min_stock_level: parseInt(fd.get('min_stock')),
-          unit_cost: parseFloat(fd.get('cost')),
-        });
-      }
+      await inventoryApi.updateMaterial(editingItem.id, {
+        name: fd.get('name'),
+        min_stock_level: parseInt(fd.get('min_stock')),
+        unit_cost: parseFloat(fd.get('cost')),
+      });
       setEditingItem(null);
       loadData();
     } catch (err) { customAlert(err.message); }
@@ -275,20 +266,6 @@ export const Inventory = () => {
       loadData();
     } catch (err) {
       customAlert(err.message || 'حدث خطأ أثناء الإضافة');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleAddMaterial = async (data) => {
-    setSubmitting(true);
-    try {
-      await inventoryApi.createMaterial(data);
-      customAlert('تم حفظ الصنف بنجاح ✅');
-      setAddItemModalOpen(false);
-      loadData();
-    } catch (err) {
-      customAlert(err.message);
     } finally {
       setSubmitting(false);
     }

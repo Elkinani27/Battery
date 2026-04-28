@@ -30,10 +30,10 @@ def create_catalog_entry(entry_in: TaskPointsCatalogCreate, db: Session = Depend
         created_by=current_user.id
     )
     db.add(new_entry)
-    db.commit()
-    db.refresh(new_entry)
+    db.flush()
     log_activity(db=db, worker_id=current_user.id, action="create", entity_type="points_catalog", entity_id=new_entry.id, new_value={"task_name": new_entry.task_name, "points": float(new_entry.points)})
     db.commit()
+    db.refresh(new_entry)
     return new_entry
 
 @router.get("/catalog", response_model=List[TaskPointsCatalogResponse])
@@ -68,10 +68,10 @@ def log_task(log_in: EmployeeTaskLogCreate, db: Session = Depends(get_db), curre
         logged_date=log_in.logged_date
     )
     db.add(new_log)
-    db.commit()
-    db.refresh(new_log)
+    db.flush()
     log_activity(db=db, worker_id=current_user.id, action="create", entity_type="employee_task_log", entity_id=new_log.id, new_value={"catalog_id": catalog.id, "earned_points": float(earned)})
     db.commit()
+    db.refresh(new_log)
     return new_log
 
 @router.get("/logs", response_model=List[EmployeeTaskLogResponse])
@@ -96,9 +96,8 @@ def approve_task_log(log_id: int, db: Session = Depends(get_db), current_user = 
     log_entry.is_approved = True
     log_entry.approved_by = current_user.id
     log_entry.approved_at = datetime.utcnow()
-    
-    db.commit()
-    db.refresh(log_entry)
+
     log_activity(db=db, worker_id=current_user.id, action="approve", entity_type="employee_task_log", entity_id=log_entry.id, new_value={"worker_id": log_entry.worker_id, "earned_points": float(log_entry.earned_points)})
     db.commit()
+    db.refresh(log_entry)
     return log_entry

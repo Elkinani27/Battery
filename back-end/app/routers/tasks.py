@@ -41,10 +41,10 @@ def create_task(
         created_by=current_user.id,
     )
     db.add(task)
-    db.commit()
-    db.refresh(task)
+    db.flush()
     log_activity(db=db, worker_id=current_user.id, action="create", entity_type="task", entity_id=task.id, new_value={"title": data.title if hasattr(data, 'title') else str(task.id)})
     db.commit()
+    db.refresh(task)
     return task
 
 
@@ -64,10 +64,9 @@ def update_task(task_id: int, data: TaskUpdate, db: Session = Depends(get_db), c
 
     for k, v in update_data.items():
         setattr(task, k, v)
-    db.commit()
-    db.refresh(task)
     log_activity(db=db, worker_id=current_user.id, action="update", entity_type="task", entity_id=task.id, new_value=update_data)
     db.commit()
+    db.refresh(task)
     return task
 
 

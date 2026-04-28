@@ -44,10 +44,19 @@ class EquipmentLog(Base):
 
 
 class InventoryTransaction(Base):
+    """Stock movement (purchase / consume / adjustment / return).
+
+    ``cell_model_id`` is LEGACY and only present on rows created before cells
+    were merged into the unified ``Material`` table (category=Cell). All new
+    transactions populate ``material_id`` only; the CHECK constraint enforces
+    that exactly one of the two IDs is set so historical and new rows can
+    coexist.
+    """
+
     __tablename__ = "inventory_transaction"
 
     id = Column(Integer, primary_key=True)
-    cell_model_id = Column(Integer, ForeignKey("cell_model.id"), nullable=True)
+    cell_model_id = Column(Integer, ForeignKey("cell_model.id"), nullable=True)  # legacy
     material_id = Column(Integer, ForeignKey("material.id"), nullable=True)
     recorded_by = Column(Integer, ForeignKey("worker.id"), nullable=False)
     txn_type = Column(Enum(InventoryTxnType), nullable=False)
@@ -79,11 +88,15 @@ class InventoryTransaction(Base):
 
 
 class InventoryBatch(Base):
-    """Each purchase/stock-in creates a batch. FIFO consumes oldest first."""
+    """Each purchase/stock-in creates a batch. FIFO consumes oldest first.
+
+    ``cell_model_id`` is LEGACY (see :class:`InventoryTransaction`); new
+    batches are created with ``material_id`` only.
+    """
     __tablename__ = "inventory_batch"
 
     id = Column(Integer, primary_key=True)
-    cell_model_id = Column(Integer, ForeignKey("cell_model.id"), nullable=True)
+    cell_model_id = Column(Integer, ForeignKey("cell_model.id"), nullable=True)  # legacy
     material_id = Column(Integer, ForeignKey("material.id"), nullable=True)
     purchase_txn_id = Column(Integer, ForeignKey("inventory_transaction.id"), nullable=True)
     purchased_qty = Column(Numeric(10, 2), nullable=False)
