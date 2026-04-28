@@ -9,9 +9,9 @@ import { Modal } from '../../components/ui/Modal';
 import {
   Settings, PenTool, CheckCircle, Image as ImageIcon, Loader,
   FileText, Plus, DollarSign, AlertTriangle, Battery, Cpu, Zap, Hash,
-  ShieldCheck, ShieldX, Package, CreditCard, XCircle, Printer
+  ShieldCheck, ShieldX, Package, CreditCard, XCircle, Printer, FileSignature
 } from 'lucide-react';
-import { inventoryApi, ordersApi } from '../../api';
+import { inventoryApi, ordersApi, invoicesApi } from '../../api';
 import { buildDisplayName } from '../../utils/buildDisplayName';
 
 /* ── NotesEditor — editable notes with save ── */
@@ -484,6 +484,7 @@ export const OrderDetail = () => {
   const [isStatusModalOpen, setStatusModalOpen] = useState(false);
   const [isDeliverModalOpen, setDeliverModalOpen] = useState(false);
   const [isCancelModalOpen, setCancelModalOpen] = useState(false);
+  const [isInvoiceModalOpen, setInvoiceModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [selectedNewStatus, setSelectedNewStatus] = useState('');
 
@@ -555,6 +556,35 @@ export const OrderDetail = () => {
       customAlert(err.message);
     }
     finally { setSubmitting(false); }
+  };
+
+  const handleCreateInvoice = async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const total = parseFloat(fd.get('total_amount'));
+    const initial = parseFloat(fd.get('amount_paid_initially')) || 0;
+    if (!(total > 0)) return customAlert('قيمة الفاتورة يجب أن تكون أكبر من صفر');
+    if (initial < 0) return customAlert('الدفعة الأولية لا يمكن أن تكون سالبة');
+    if (initial > total) return customAlert('الدفعة الأولية أكبر من قيمة الفاتورة');
+    setSubmitting(true);
+    try {
+      const inv = await invoicesApi.create({
+        order_id: parseInt(id),
+        total_amount: total,
+        payment_type: fd.get('payment_type'),
+        invoice_date: fd.get('invoice_date'),
+        amount_paid_initially: initial,
+        initial_payment_method: fd.get('initial_payment_method'),
+        notes: fd.get('notes') || null,
+      });
+      setInvoiceModalOpen(false);
+      customAlert(`تم إصدار الفاتورة ${inv.invoice_number} ✅`);
+      loadOrder();
+    } catch (err) {
+      customAlert(err.message || 'تعذّر إصدار الفاتورة');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const tabs = [
@@ -703,6 +733,9 @@ export const OrderDetail = () => {
           )}
         </div>
         <div style={{ display: 'flex', gap: '0.5rem' }}>
+          {!isCancelled && (
+            <Button variant="outline" icon={<FileSignature size={16} />} onClick={() => setInvoiceModalOpen(true)}>إصدار فاتورة بيع</Button>
+          )}
           <Button variant="outline" icon={<Printer size={16} />} onClick={() => window.open(`/orders/${id}/invoice`, '_blank')}>طباعة الفاتورة</Button>
           {!isCancelled && !isDelivered && (
             <Button variant="outline" icon={<PenTool size={16} />} onClick={() => navigate(`/orders/${id}/edit`)}>تعديل الطلب</Button>
@@ -1202,6 +1235,51 @@ export const OrderDetail = () => {
             </Button>
           </div>
         </div>
+      </Modal>
+
+      {/* ══════ Issue Sale Invoice Modal ══════ */}
+      <Modal isOpen={isInvoiceModalOpen} onClose={() => setInvoiceModalOpen(false)} title="إصدار فاتورة بيع">
+        <form onSubmit={handleCreateInvoice} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+          <div className="input-group">
+            <label className="input-label">قيمة الفاتورة (ج.م)</label>
+            <input name="total_amount" type="number" step="0.01" min="0.01" defaultValue={parseFloat(order?.selling_price || 0) + parseFloat(order?.delivery_cost || 0)} required className="input-field" />
+          </div>
+          <div className="input-group">
+            <label className="input-label">نوع الفاتورة</label>
+            <select name="payment_type" defaultValue="cash" className="input-field">
+              <option value="cash">كاش</option>
+              <option value="credit">آجل</option>
+            </select>
+          </div>
+          <div className="input-group">
+            <label className="input-label">تاريخ الفاتورة</label>
+            <input name="invoice_date" type="date" defaultValue={new Date().toISOString().split('T')[0]} required className="input-field" />
+          </div>
+          <div style={{ borderTop: '1px solid var(--border)', paddingTop: '1rem' }}>
+            <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', marginBottom: '0.5rem' }}>دفعة أولية (اختياري)</div>
+            <div className="input-group">
+              <label className="input-label">المبلغ المدفوع عند الإصدار (ج.م)</label>
+              <input name="amount_paid_initially" type="number" step="0.01" min="0" defaultValue="0" className="input-field" />
+            </div>
+            <div className="input-group" style={{ marginTop: '0.75rem' }}>
+              <label className="input-label">طريقة الدفع</label>
+              <select name="initial_payment_method" defaultValue="cash" className="input-field">
+                <option value="cash">كاش</option>
+                <option value="vodafone_cash">فودافون كاش</option>
+                <option value="instapay">إنستاباي</option>
+                <option value="bank_transfer">تحويل بنكي</option>
+              </select>
+            </div>
+          </div>
+          <div className="input-group">
+            <label className="input-label">ملاحظات</label>
+            <textarea name="notes" rows={2} className="input-field" />
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+            <Button variant="outline" type="button" onClick={() => setInvoiceModalOpen(false)}>إلغاء</Button>
+            <Button variant="primary" type="submit" disabled={submitting}>{submitting ? 'جاري الإصدار...' : 'إصدار الفاتورة'}</Button>
+          </div>
+        </form>
       </Modal>
 
     </div>
