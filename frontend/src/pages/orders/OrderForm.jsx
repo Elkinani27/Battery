@@ -12,6 +12,7 @@ import { customAlert } from '../../store/modalStore';
 const CHEMISTRY_VOLTAGE = {
   NMC: 3.7,
   LiFePO4: 3.2,
+  LTO: 2.4,
 };
 
 export const OrderForm = () => {
@@ -60,13 +61,19 @@ export const OrderForm = () => {
       const cellMats = cellCat ? (mats || []).filter(m => m.category_id === cellCat.id) : [];
       const mappedCells = cellMats.map(c => {
         const a = c.attributes_data || {};
-        const chemCode = (a.chemistry || 'li_ion').toLowerCase();
+        const chemCode = String(a.chemistry || '').toLowerCase().replace(/[\s_-]/g, '');
+        let chem;
+        if (chemCode.includes('lifepo')) chem = 'LiFePO4';
+        else if (chemCode === 'lto') chem = 'LTO';
+        else if (chemCode) chem = 'NMC';
+        else chem = null; // unknown
+        const capAh = a.capacity_mah ? (parseFloat(a.capacity_mah) / 1000) : 0;
         return {
           ...c,
-          capacity_ah: a.capacity_mah ? (a.capacity_mah / 1000) : 0,
-          chemistry: chemCode.includes('lifepo4') ? 'LiFePO4' : 'NMC',
+          capacity_ah: capAh,
+          chemistry: chem,
           cost_retail: c.unit_cost || 0,
-          max_discharge_amps: a.max_continuous_discharge_c ? parseFloat(a.max_continuous_discharge_c) * (a.capacity_mah ? a.capacity_mah / 1000 : 2.5) : 0,
+          max_discharge_amps: a.max_continuous_discharge_c ? parseFloat(a.max_continuous_discharge_c) * (capAh || 2.5) : 0,
         };
       });
       setCells(mappedCells);
@@ -406,9 +413,14 @@ export const OrderForm = () => {
                     if(c && c.chemistry) setChemistry(c.chemistry);
                   }} required={orderType === 'assembly'}>
                     <option value="">-- اختياري من المخزون --</option>
-                    {cells.filter(c => c.capacity_ah && c.chemistry === chemistry).map(c => (
-                       <option key={c.id} value={c.id}>{c.name} ({c.capacity_ah}Ah)</option>
-                    ))}
+                    {cells
+                      .filter(c => !c.chemistry || c.chemistry === chemistry)
+                      .map(c => {
+                        const ah = c.capacity_ah ? `${c.capacity_ah}Ah` : '⚠ غير محددة';
+                        return (
+                          <option key={c.id} value={c.id}>{c.name} ({ah})</option>
+                        );
+                      })}
                   </select>
                 </div>
               </div>
