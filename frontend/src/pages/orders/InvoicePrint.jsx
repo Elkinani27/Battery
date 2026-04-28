@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
-import { ordersApi, settingsApi } from '../../api';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
+import { ordersApi, settingsApi, invoicesApi } from '../../api';
 import { Loader, Printer, ArrowRight } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
 import { PAYMENT_MAP } from './OrderDetail'; // To reuse the translated payment types
@@ -8,37 +8,51 @@ import { PAYMENT_MAP } from './OrderDetail'; // To reuse the translated payment 
 export const InvoicePrint = () => {
   const { id } = useParams();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const invoiceId = searchParams.get('invoice_id');
   const [loading, setLoading] = useState(true);
   const [order, setOrder] = useState(null);
   const [bom, setBom] = useState([]);
   const [payments, setPayments] = useState([]);
+  const [invoice, setInvoice] = useState(null);
   
   // App settings
   const [settings, setSettings] = useState({});
 
   useEffect(() => {
-    Promise.all([
+    const baseLoads = [
       ordersApi.get(id),
       ordersApi.getBOM(id),
-      ordersApi.getPayments(id),
-      settingsApi.getAppSettings()
-    ]).then(([orderData, bomData, paymentsData, appSettings]) => {
+      settingsApi.getAppSettings(),
+    ];
+    const invoiceLoad = invoiceId
+      ? invoicesApi.get(invoiceId)
+      : ordersApi.getPayments(id);
+
+    Promise.all([...baseLoads, invoiceLoad]).then(([orderData, bomData, appSettings, invoiceOrPayments]) => {
       setOrder(orderData);
       setBom(bomData || []);
-      setPayments(paymentsData || []);
-      
+
+      if (invoiceId) {
+        setInvoice(invoiceOrPayments);
+        setPayments(invoiceOrPayments?.payments || []);
+      } else {
+        setInvoice(null);
+        setPayments(invoiceOrPayments || []);
+      }
+
       const settingsMap = {};
       if (appSettings) {
         appSettings.forEach(s => { settingsMap[s.key] = s.value; });
       }
       setSettings(settingsMap);
-      
+
       setLoading(false);
     }).catch(err => {
       alert('خطأ في تحميل بيانات الفاتورة');
       navigate(`/orders/${id}`);
     });
-  }, [id, navigate]);
+  }, [id, invoiceId, navigate]);
 
   if (loading) {
     return (
@@ -50,11 +64,24 @@ export const InvoicePrint = () => {
 
   // Derived calculations
   const isAssembly = order.order_type === 'assembly';
-  const totalPaid = payments.reduce((sum, p) => sum + parseFloat(p.amount), 0);
+  const totalPaid = invoice
+    ? parseFloat(invoice.amount_paid || 0)
+    : payments.reduce((sum, p) => sum + parseFloat(p.amount), 0);
   const sellingPrice = parseFloat(order.selling_price) || 0;
   const deliveryCost = parseFloat(order.delivery_cost) || 0;
-  const totalDue = sellingPrice + deliveryCost;
-  const remaining = totalDue - totalPaid;
+  const totalDue = invoice
+    ? parseFloat(invoice.total_amount || 0)
+    : sellingPrice + deliveryCost;
+  const remaining = invoice
+    ? parseFloat(invoice.amount_remaining || 0)
+    : totalDue - totalPaid;
+
+  // Document identity: prefer SaleInvoice number when present, else order serial
+  const documentNumber = invoice ? invoice.invoice_number : (order.serial_number || order.id);
+  const documentDate = invoice
+    ? new Date(invoice.invoice_date).toLocaleDateString('ar-EG')
+    : new Date().toLocaleDateString('ar-EG');
+  const documentTitle = invoice ? 'فاتورة بيع' : 'فاتورة طلب';
   
   // Print handler
   const handlePrint = () => {
@@ -103,11 +130,16 @@ export const InvoicePrint = () => {
             </div>
           </div>
           <div style={{ textAlign: 'left' }}>
-            <h2 style={{ fontSize: '1.5rem', fontWeight: 'bold', color: '#555', margin: '0 0 0.5rem 0' }}>فاتورة طلب</h2>
-            <div style={{ fontSize: '1rem', fontWeight: 'bold', marginBottom: '0.25rem' }}>#{order.serial_number || order.id}</div>
+            <h2 style={{ fontSize: '1.5rem', fontWeight: 'bold', color: '#555', margin: '0 0 0.5rem 0' }}>{documentTitle}</h2>
+            <div style={{ fontSize: '1rem', fontWeight: 'bold', marginBottom: '0.25rem' }}>#{documentNumber}</div>
             <div style={{ fontSize: '0.9rem', color: '#555' }}>
-              تاريخ الطباعة: {new Date().toLocaleDateString('ar-EG')}
+              {invoice ? 'تاريخ الفاتورة' : 'تاريخ الطباعة'}: {documentDate}
             </div>
+            {invoice && order.serial_number && (
+              <div style={{ fontSize: '0.85rem', color: '#888', marginTop: '0.25rem' }}>
+                مرتبطة بالطلب: #{order.serial_number}
+              </div>
+            )}
           </div>
         </div>
 
