@@ -1,5 +1,9 @@
+from collections import defaultdict, deque
+from time import monotonic
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse as _RateLimitJSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 from app.core.config import get_settings
 
@@ -64,7 +68,48 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         return response
 
 
+# ── Global Rate Limiter (per IP, per minute) ─────────────
+class RateLimitMiddleware(BaseHTTPMiddleware):
+    """Throttle /api/* requests per client IP. The login endpoint has its own
+    stricter limit in app.routers.auth and is excluded here to avoid double counting.
+
+    Note: in-memory only; behind multiple workers/processes this is per-worker,
+    not global. For multi-process deployments use Redis-backed limits.
+    """
+
+    def __init__(self, app, max_per_minute: int):
+        super().__init__(app)
+        self.max_per_minute = max_per_minute
+        self.window_seconds = 60.0
+        self._hits: dict[str, deque] = defaultdict(deque)
+
+    async def dispatch(self, request: Request, call_next):
+        path = request.url.path
+        # Only rate-limit API traffic; skip the login endpoint (handled in auth router).
+        if not path.startswith("/api/") or path.startswith("/api/auth/login"):
+            return await call_next(request)
+
+        client_ip = request.client.host if request.client else "unknown"
+        now = monotonic()
+        cutoff = now - self.window_seconds
+        bucket = self._hits[client_ip]
+        while bucket and bucket[0] < cutoff:
+            bucket.popleft()
+
+        if len(bucket) >= self.max_per_minute:
+            retry_after = max(1, int(self.window_seconds - (now - bucket[0])))
+            return _RateLimitJSONResponse(
+                status_code=429,
+                content={"detail": "تم تجاوز الحد المسموح من الطلبات — حاول مرة أخرى بعد قليل"},
+                headers={"Retry-After": str(retry_after)},
+            )
+
+        bucket.append(now)
+        return await call_next(request)
+
+
 app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(RateLimitMiddleware, max_per_minute=settings.RATE_LIMIT_PER_MINUTE)
 
 app.add_middleware(
     CORSMiddleware,
