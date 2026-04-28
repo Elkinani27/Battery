@@ -39,11 +39,29 @@ def upgrade() -> None:
                existing_type=postgresql.ENUM('call', 'whatsapp', 'sms', 'in_person', name='contactmethod'),
                type_=sa.String(length=50),
                existing_nullable=False)
-    op.alter_column('daily_cash_balance', 'method',
-               existing_type=postgresql.ENUM('cash', 'vodafone_cash', 'instapay', 'bank_transfer', name='txnmethod'),
-               type_=sa.String(length=50),
-               existing_nullable=False,
-               existing_server_default=sa.text("'cash'::txnmethod"))
+    # daily_cash_balance.method may not exist on databases initialized from
+    # the original init migration (which omitted this column). Add it as a
+    # plain VARCHAR column with default 'cash' if it is missing, and ensure
+    # the (balance_date, method) unique constraint exists.
+    bind = op.get_bind()
+    insp = sa.inspect(bind)
+    daily_cols = {c['name'] for c in insp.get_columns('daily_cash_balance')}
+    if 'method' not in daily_cols:
+        op.add_column(
+            'daily_cash_balance',
+            sa.Column('method', sa.String(length=50), nullable=False, server_default='cash'),
+        )
+    else:
+        op.alter_column('daily_cash_balance', 'method',
+                   existing_type=postgresql.ENUM('cash', 'vodafone_cash', 'instapay', 'bank_transfer', name='txnmethod'),
+                   type_=sa.String(length=50),
+                   existing_nullable=False,
+                   existing_server_default=sa.text("'cash'::txnmethod"))
+    daily_uniques = {u['name'] for u in insp.get_unique_constraints('daily_cash_balance')}
+    if 'daily_cash_balance_balance_date_key' in daily_uniques:
+        op.drop_constraint('daily_cash_balance_balance_date_key', 'daily_cash_balance', type_='unique')
+    if 'uq_daily_balance_date_method' not in daily_uniques:
+        op.create_unique_constraint('uq_daily_balance_date_method', 'daily_cash_balance', ['balance_date', 'method'])
     op.alter_column('payment', 'method',
                existing_type=postgresql.ENUM('cash', 'vodafone_cash', 'instapay', 'bank_transfer', name='paymentmethod'),
                type_=sa.String(length=50),
@@ -97,11 +115,16 @@ def downgrade() -> None:
                existing_type=sa.String(length=50),
                type_=postgresql.ENUM('cash', 'vodafone_cash', 'instapay', 'bank_transfer', name='paymentmethod'),
                existing_nullable=False)
-    op.alter_column('daily_cash_balance', 'method',
-               existing_type=sa.String(length=50),
-               type_=postgresql.ENUM('cash', 'vodafone_cash', 'instapay', 'bank_transfer', name='txnmethod'),
-               existing_nullable=False,
-               existing_server_default=sa.text("'cash'::txnmethod"))
+    # Reverse: drop the unique constraint we created and revert the method
+    # column to its previous (or absent) state.
+    bind = op.get_bind()
+    insp = sa.inspect(bind)
+    daily_uniques = {u['name'] for u in insp.get_unique_constraints('daily_cash_balance')}
+    if 'uq_daily_balance_date_method' in daily_uniques:
+        op.drop_constraint('uq_daily_balance_date_method', 'daily_cash_balance', type_='unique')
+    if 'daily_cash_balance_balance_date_key' not in daily_uniques:
+        op.create_unique_constraint('daily_cash_balance_balance_date_key', 'daily_cash_balance', ['balance_date'])
+    op.drop_column('daily_cash_balance', 'method')
     op.alter_column('customer_contact_log', 'contact_method',
                existing_type=sa.String(length=50),
                type_=postgresql.ENUM('call', 'whatsapp', 'sms', 'in_person', name='contactmethod'),

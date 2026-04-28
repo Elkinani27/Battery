@@ -457,6 +457,7 @@ def get_dashboard_summary(db: Session = Depends(get_db), current_user = require_
         Partner, PartnerWithdrawal, WithdrawalType,
         ReserveAccount, ProfitDistributionMaster,
     )
+    from app.models.core_inventory import CellModel, Material
 
     # ═══════════════ الأصول ═══════════════
 
